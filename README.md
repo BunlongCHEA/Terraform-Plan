@@ -399,7 +399,8 @@ Runs: create dirs → `init` → `validate` → `plan` → asks **yes/no** → `
 | `init` | Create `output/`, `rancher/`; `terraform init -upgrade` |
 | `validate` | `terraform validate` |
 | `plan` | `terraform plan` — preview only |
-| `jenkins` | Jenkins LTS on the first host (systemd) + build-agent Pods on the other hosts, namespaces `cbs-uat`/`cbs-prod`, kubeconfigs in `<target>/output/jenkins/` — see SpringBoot-Core-Banking `docs/CI-CD.md` |
+| `jenkins` | Jenkins LTS on the first host (systemd) + build-agent Pods on the other hosts (namespace `jenkins`) — see SpringBoot-Core-Banking `docs/CI-CD.md` |
+| `cbs` / `cbs-delete` | CBS namespaces `cbs-uat`/`cbs-prod` + `cbs-deployer` ServiceAccounts; writes the Jenkins deploy kubeconfigs to `<target>/output/jenkins/kubeconfig-cbs-*` (create / repair / rotate tokens / delete) |
 | `apply` | `terraform apply -auto-approve` + show outputs |
 | `output` | Show Terraform outputs (IPs, hostnames) |
 | `test` | Ansible ping against `os_servers` |

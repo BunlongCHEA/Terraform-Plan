@@ -1,0 +1,51 @@
+# =============================================================
+# Rendered by playbooks/cbs/create.yml → applied on the first master.
+#
+#  namespaces {{ cbs_namespaces | join(', ') }} : the CBS app (UAT / PROD)
+#    SA cbs-deployer (one per namespace) → built-in "admin" inside ITS
+#    namespace only, nothing cluster-wide. Jenkins gets one kubeconfig per
+#    namespace, so the UAT credential can never touch PROD.
+#
+#  Deleting a namespace deletes its cbs-deployer token too → the matching
+#  Jenkins credential kubeconfig-<ns> stops working (HTTP 401). Re-run
+#  "./terraform_main.sh <target> cbs" and upload the new file.
+# =============================================================
+{% for ns in cbs_namespaces %}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ ns }}
+  labels:
+    app.kubernetes.io/managed-by: ansible
+    app.kubernetes.io/part-of: cbs
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cbs-deployer
+  namespace: {{ ns }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cbs-deployer-admin
+  namespace: {{ ns }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: admin          # built-in: full control of THIS namespace, nothing cluster-wide
+subjects:
+  - kind: ServiceAccount
+    name: cbs-deployer
+    namespace: {{ ns }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: cbs-deployer-token
+  namespace: {{ ns }}
+  annotations:
+    kubernetes.io/service-account.name: cbs-deployer
+type: kubernetes.io/service-account-token
+{% endfor %}

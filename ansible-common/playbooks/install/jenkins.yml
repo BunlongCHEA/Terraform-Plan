@@ -11,11 +11,15 @@
 # What it does
 #   1. [all]        facts; [agent nodes] cache dirs /var/lib/jenkins-cache
 #   2. [controller] Java + Jenkins LTS (apt repo), plugins, JCasC, systemd override
-#   3. [controller] K3s: namespaces jenkins / cbs-uat / cbs-prod, ServiceAccounts,
-#                   RBAC, node label cbs.ci/agent=true on the agent node(s)
-#   4. [controller] kubeconfig for Jenkins (launch Pods) + one kubeconfig per CBS
-#                   namespace, fetched to <target>/output/jenkins/ for upload
-#                   into Jenkins as Secret-file credentials
+#   3. [controller] K3s: namespace jenkins, ServiceAccount jenkins-controller + RBAC,
+#                   node label cbs.ci/agent=true on the agent node(s)
+#   4. [controller] kubeconfig for Jenkins itself (launch agent Pods)
+#
+# NOT here (own lifecycle, see playbooks/cbs/):
+#   CBS namespaces cbs-uat / cbs-prod, ServiceAccount cbs-deployer and the
+#   deploy kubeconfigs kubeconfig-cbs-uat / kubeconfig-cbs-prod
+#     ./terraform_main.sh raspberrypi cbs          (create / repair / rotate)
+#     ./terraform_main.sh raspberrypi cbs-delete   (delete)
 #
 # Run:   ./terraform_main.sh raspberrypi jenkins
 # Needs: K3s installed (./terraform_main.sh raspberrypi rancher → option 2 multi-node),
@@ -45,7 +49,6 @@
     jenkins_heap: "1g"                 # controller heap; Pi 5 shares RAM with K3s + Rancher
     jenkins_agent_max_pods: 3          # parallel builds on the agent node(s)
     jenkins_agent_namespace: jenkins
-    cbs_namespaces: [cbs-uat, cbs-prod]
     jenkins_agent_label: "cbs.ci/agent"
     jenkins_admin_username: "admin"
     # jenkins_admin_password  → REQUIRED, set in group_vars/all.yml
@@ -59,13 +62,7 @@
     # never blocks builds.
     jenkins_public_url: "https://{{ jenkins_domain }}/"
     jenkins_lan_url: "http://{{ jenkins_controller_ip }}:{{ jenkins_port }}/"
-    jenkins_output_dir: "{{ inventory_dir }}/jenkins"   # on YOUR machine: <target>/output/jenkins
     jenkins_tools_dir: /opt/jenkins-tools
-    # Token Secrets created by rbac.yml.j2 (first = controller, rest = one per CBS namespace)
-    sa_token_items:
-      - {ns: "{{ jenkins_agent_namespace }}", secret: jenkins-controller-token}
-      - {ns: "{{ cbs_namespaces[0] }}", secret: cbs-deployer-token}
-      - {ns: "{{ cbs_namespaces[1] }}", secret: cbs-deployer-token}
 
   tasks:
     # ==========================================
@@ -200,16 +197,16 @@
       when: is_controller
 
     # ==========================================
-    # Controller: Kubernetes RBAC, namespaces, node label
+    # Controller: Kubernetes RBAC (namespace jenkins only), node label
     # ==========================================
-    - name: "[CONTROLLER] Render RBAC / namespaces manifest"
+    - name: "[CONTROLLER] Render Jenkins RBAC manifest"
       template:
         src: "{{ jenkins_files_dir }}/rbac.yml.j2"
         dest: /tmp/jenkins-rbac.yml
         mode: "0600"
       when: is_controller
 
-    - name: "[CONTROLLER] Apply RBAC / namespaces"
+    - name: "[CONTROLLER] Apply Jenkins RBAC (namespace {{ jenkins_agent_namespace }})"
       command: kubectl apply -f /tmp/jenkins-rbac.yml
       environment:
         KUBECONFIG: "{{ kubeconfig_path }}"
@@ -233,20 +230,18 @@
       changed_when: "'labeled' in label_result.stdout"
       when: is_controller
 
-    - name: "[CONTROLLER] Wait for ServiceAccount tokens"
-      shell: |
-        kubectl -n {{ item.ns }} get secret {{ item.secret }} -o jsonpath='{.data.token}'
+    - name: "[CONTROLLER] Wait for the jenkins-controller token"
+      command: >
+        kubectl -n {{ jenkins_agent_namespace }} get secret jenkins-controller-token
+        -o jsonpath={.data.token}
       environment:
         KUBECONFIG: "{{ kubeconfig_path }}"
-      register: sa_tokens
-      until: sa_tokens.stdout | length > 0
+      register: jenkins_sa_token
+      until: jenkins_sa_token.stdout | length > 0
       retries: 20
       delay: 3
       changed_when: false
       no_log: true
-      loop: "{{ sa_token_items }}"
-      loop_control:
-        label: "{{ item.ns }}/{{ item.secret }}"
       when: is_controller
 
     - name: "[CONTROLLER] Read cluster CA"
@@ -285,7 +280,7 @@
         kc_server: "https://127.0.0.1:6443"          # controller runs on the K3s server itself
         kc_ca: "{{ cluster_ca.stdout }}"
         kc_user: jenkins-controller
-        kc_token: "{{ sa_tokens.results[0].stdout | b64decode }}"
+        kc_token: "{{ jenkins_sa_token.stdout | b64decode }}"
         kc_namespace: "{{ jenkins_agent_namespace }}"
       no_log: true
       notify: Restart Jenkins
@@ -411,54 +406,6 @@
       delay: 10
       when: is_controller
 
-    # ==========================================
-    # Deploy kubeconfigs (one per CBS namespace) → your machine
-    # ==========================================
-    - name: "[CONTROLLER] Render deploy kubeconfigs (server = in-cluster API, agents run inside K3s)"
-      template:
-        src: "{{ jenkins_files_dir }}/kubeconfig.j2"
-        dest: "/root/kubeconfig-{{ item.item.ns }}"
-        owner: root
-        group: root
-        mode: "0600"
-      vars:
-        kc_server: "https://kubernetes.default.svc"
-        kc_ca: "{{ cluster_ca.stdout }}"
-        kc_user: "cbs-deployer"
-        kc_token: "{{ item.stdout | b64decode }}"
-        kc_namespace: "{{ item.item.ns }}"
-      loop: "{{ sa_tokens.results[1:] }}"
-      loop_control:
-        label: "{{ item.item.ns }}"
-      no_log: true
-      when: is_controller
-
-    - name: "[LOCAL] Create {{ jenkins_output_dir }}"
-      file:
-        path: "{{ jenkins_output_dir }}"
-        state: directory
-        mode: "0700"
-      delegate_to: localhost
-      become: false
-      when: is_controller
-
-    - name: "[CONTROLLER] Fetch deploy kubeconfigs to your machine"
-      fetch:
-        src: "/root/kubeconfig-{{ item }}"
-        dest: "{{ jenkins_output_dir }}/kubeconfig-{{ item }}"
-        flat: true
-      loop: "{{ cbs_namespaces }}"
-      when: is_controller
-
-    - name: "[LOCAL] Restrict kubeconfig permissions"
-      file:
-        path: "{{ jenkins_output_dir }}/kubeconfig-{{ item }}"
-        mode: "0600"
-      loop: "{{ cbs_namespaces }}"
-      delegate_to: localhost
-      become: false
-      when: is_controller
-
     - name: "[CONTROLLER] Remove temporary manifest"
       file:
         path: /tmp/jenkins-rbac.yml
@@ -530,7 +477,6 @@
           Controller       : {{ jenkins_controller }} ({{ jenkins_controller_ip }}) — systemd, 0 executors
           Agent node(s)    : {{ jenkins_facts_raw.stdout_lines[4].split('=', 1)[1] | default('NONE LABELLED!', true) }}  (label {{ jenkins_agent_label }}=true)
           Agent namespace  : {{ jenkins_agent_namespace }}   (max {{ jenkins_agent_max_pods }} build Pods)
-          CBS namespaces   : {{ cbs_namespaces | join(', ') }}
 
           -----------------------------------------------------------
           Files
@@ -539,20 +485,24 @@
           Admin env file   : /etc/jenkins/casc.env (root only)
           systemd override : /etc/systemd/system/jenkins.service.d/override.conf
           K8s kubeconfig   : {{ jenkins_home }}/.kube/config (namespace {{ jenkins_agent_namespace }})
-          Deploy kubeconfigs (upload to Jenkins as "Secret file"):
-            {{ jenkins_output_dir }}/kubeconfig-cbs-uat   → ID kubeconfig-cbs-uat
-            {{ jenkins_output_dir }}/kubeconfig-cbs-prod  → ID kubeconfig-cbs-prod
+
+          -----------------------------------------------------------
+          Next: CBS namespaces + deploy kubeconfigs (separate playbook)
+          -----------------------------------------------------------
+            ./terraform_main.sh <target> cbs
+            → creates cbs-uat / cbs-prod and writes <target>/output/jenkins/kubeconfig-cbs-*
 
           -----------------------------------------------------------
           Credentials to create (Manage Jenkins → Credentials → System → Global)
+          Fill in the ID field EXACTLY as below — the Jenkinsfile looks them up by ID.
           -----------------------------------------------------------
             gitlab-repo           Username+Password  GitLab user + PAT (read_repository)
             gitlab-registry-push  Username+Password  deploy token (read+write_registry)
             gitlab-registry-pull  Username+Password  deploy token (read_registry)
-            kubeconfig-cbs-uat    Secret file        file above
-            kubeconfig-cbs-prod   Secret file        file above
-            cbs-uat-env           Secret file        filled deploy/cbs-uat.env.example (CBS repo)
-            cbs-prod-env          Secret file        filled deploy/cbs-prod.env.example (CBS repo)
+            kubeconfig-cbs-uat    Secret file        from "./terraform_main.sh <target> cbs"
+            kubeconfig-cbs-prod   Secret file        from "./terraform_main.sh <target> cbs"
+            cbs-uat-env           Secret file        filled deploy/cbs.env.example (CBS repo, LF line endings)
+            cbs-prod-env          Secret file        filled deploy/cbs.env.example (CBS repo, LF line endings)
 
           -----------------------------------------------------------
           Cloudflare (Zero Trust dashboard)

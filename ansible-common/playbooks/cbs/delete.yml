@@ -1,0 +1,94 @@
+---
+# ===========================================
+# Delete CBS namespaces — asks for a typed confirmation.
+#
+#   Deletes EVERYTHING inside each namespace: the CBS app (Deployments,
+#   Services, Ingress, Secret cbs-env), the cbs-deployer ServiceAccount/token
+#   and, in cbs-prod, the PVC cbs-db-backups (local-path → pre-deploy
+#   pg_dump files are deleted). The shared databases in namespace
+#   "databases" are NOT touched (drop cbs_uat / cbs_prod there yourself).
+#
+#   The matching Jenkins credentials kubeconfig-<ns> stop working (HTTP 401).
+#   Recreate with "./terraform_main.sh <target> cbs" and upload the new files.
+#
+#   Default: both namespaces. Only some:
+#     -e '{"cbs_namespaces": ["cbs-uat"]}'
+#
+# Run:  ./terraform_main.sh raspberrypi cbs-delete
+# ===========================================
+- name: Delete CBS namespaces
+  hosts: os_servers[0]
+  become: true
+  gather_facts: false
+  vars:
+    kubeconfig_path: /etc/rancher/k3s/k3s.yaml
+    cbs_namespaces: [cbs-uat, cbs-prod]
+    cbs_output_dir: "{{ inventory_dir }}/jenkins"
+    confirm_text: "delete {{ cbs_namespaces | join(',') }}"
+
+  tasks:
+    - name: Check cbs_namespaces
+      assert:
+        that:
+          - cbs_namespaces | length > 0
+          - cbs_namespaces | select('match', '^cbs-[a-z0-9-]+$') | list | length == cbs_namespaces | length
+        fail_msg: "Refusing: cbs_namespaces must only contain names starting with 'cbs-', got {{ cbs_namespaces }}"
+
+    - name: Show what exists now
+      shell: |
+        for ns in {{ cbs_namespaces | join(' ') }}; do
+          echo "== $ns"
+          kubectl get ns "$ns" -o name 2>/dev/null || { echo "   (not found)"; continue; }
+          kubectl -n "$ns" get deploy,pvc,secret -o name 2>/dev/null | sed 's/^/   /'
+        done
+      args:
+        executable: /bin/bash
+      environment:
+        KUBECONFIG: "{{ kubeconfig_path }}"
+      register: current
+      changed_when: false
+
+    - name: Current contents
+      debug:
+        var: current.stdout_lines
+
+    - name: Confirm
+      pause:
+        prompt: "This DELETES {{ cbs_namespaces | join(', ') }} and everything inside (app, secrets{{ ', PROD DB BACKUPS' if 'cbs-prod' in cbs_namespaces else '' }}). Type: {{ confirm_text }}"
+      register: confirm
+
+    - name: Stop unless confirmed
+      fail:
+        msg: "Not confirmed — nothing deleted."
+      when: confirm.user_input | trim != confirm_text
+
+    - name: Delete namespaces (waits until everything inside is gone)
+      command: kubectl delete namespace {{ item }} --ignore-not-found --wait=true --timeout=300s
+      environment:
+        KUBECONFIG: "{{ kubeconfig_path }}"
+      loop: "{{ cbs_namespaces }}"
+      register: ns_delete
+      changed_when: "'deleted' in ns_delete.stdout"
+
+    - name: Remove deploy kubeconfigs on the server
+      file:
+        path: "/root/kubeconfig-{{ item }}"
+        state: absent
+      loop: "{{ cbs_namespaces }}"
+
+    - name: "[LOCAL] Remove deploy kubeconfigs from {{ cbs_output_dir }}"
+      file:
+        path: "{{ cbs_output_dir }}/kubeconfig-{{ item }}"
+        state: absent
+      loop: "{{ cbs_namespaces }}"
+      delegate_to: localhost
+      become: false
+
+    - name: Summary
+      debug:
+        msg:
+          - "Deleted: {{ cbs_namespaces | join(', ') }}"
+          - "Jenkins credentials {{ cbs_namespaces | map('regex_replace', '^', 'kubeconfig-') | join(', ') }} are now INVALID (401)."
+          - "Recreate: ./terraform_main.sh <target> cbs  → then Update those credentials in Jenkins."
+          - "Shared databases untouched. To drop the CBS data too (in namespace databases):"
+          - "  sudo kubectl -n databases exec -it postgres-0 -- psql -U postgres -c 'DROP DATABASE cbs_uat;'"

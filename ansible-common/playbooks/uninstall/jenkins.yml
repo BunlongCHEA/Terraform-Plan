@@ -1,8 +1,9 @@
 ---
 # ===========================================
 # Uninstall Jenkins (controller on first host + agent namespace/label).
-# KEEPS namespaces cbs-uat / cbs-prod (your running app + backups) unless
-#   -e cbs_purge_namespaces=true
+# Never touches the CBS namespaces cbs-uat / cbs-prod (running app, backups,
+# deploy kubeconfigs) — those have their own playbook:
+#   ./terraform_main.sh <target> cbs-delete      (playbooks/cbs/delete.yml)
 # KEEPS /var/lib/jenkins (jobs, credentials, build history) unless
 #   -e jenkins_purge_data=true
 # ===========================================
@@ -16,9 +17,7 @@
     is_controller: "{{ inventory_hostname == first_master }}"
     jenkins_agent_namespace: jenkins
     jenkins_agent_label: "cbs.ci/agent"
-    cbs_namespaces: [cbs-uat, cbs-prod]
     jenkins_purge_data: false
-    cbs_purge_namespaces: false
 
   tasks:
     - name: "[CONTROLLER] Stop and disable Jenkins"
@@ -46,8 +45,7 @@
         - /etc/systemd/system/jenkins.service.d
         - /etc/jenkins/casc.env
         - /opt/jenkins-tools
-        - /root/kubeconfig-cbs-uat
-        - /root/kubeconfig-cbs-prod
+        - /root/jenkins-access-info.txt
       when: is_controller
 
     - name: "[CONTROLLER] Remove Jenkins home (jobs, credentials, history)"
@@ -72,16 +70,6 @@
       failed_when: false
       when: is_controller
 
-    - name: "[CONTROLLER] Delete CBS namespaces (app + DB backups PVC!)"
-      command: kubectl delete namespace {{ item }} --ignore-not-found --timeout=180s
-      environment:
-        KUBECONFIG: "{{ kubeconfig_path }}"
-      loop: "{{ cbs_namespaces }}"
-      failed_when: false
-      when:
-        - is_controller
-        - cbs_purge_namespaces | bool
-
     - name: "[CONTROLLER] Reload systemd"
       systemd:
         daemon_reload: true
@@ -92,6 +80,6 @@
         msg:
           - "Jenkins removed from {{ first_master }}."
           - "Jenkins data kept: {{ not (jenkins_purge_data | bool) }}  (/var/lib/jenkins)"
-          - "CBS namespaces kept: {{ not (cbs_purge_namespaces | bool) }}  ({{ cbs_namespaces | join(', ') }})"
+          - "CBS namespaces untouched (delete them with: ./terraform_main.sh <target> cbs-delete)."
           - "Agent build caches remain on agent nodes in /var/lib/jenkins-cache (delete by hand if wanted)."
       run_once: true

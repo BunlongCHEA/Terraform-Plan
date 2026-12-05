@@ -1,0 +1,231 @@
+---
+# ===========================================
+# Ansible Playbook: CBS namespaces + Jenkins deploy kubeconfigs
+#
+#   Creates (or repairs — safe to re-run any time):
+#     namespaces            cbs-uat, cbs-prod
+#     ServiceAccount        cbs-deployer   (built-in "admin" in ITS namespace only)
+#     token Secret          cbs-deployer-token
+#   and writes one kubeconfig per namespace to YOUR machine:
+#     <target>/output/jenkins/kubeconfig-cbs-uat    → Jenkins credential ID kubeconfig-cbs-uat
+#     <target>/output/jenkins/kubeconfig-cbs-prod   → Jenkins credential ID kubeconfig-cbs-prod
+#
+#   Independent of jenkins.yml: needs only K3s. Re-running does NOT change the
+#   tokens (existing Jenkins credentials keep working) unless:
+#     -e cbs_rotate_tokens=true   → new tokens, old kubeconfigs stop working
+#   Only some namespaces:
+#     -e '{"cbs_namespaces": ["cbs-uat"]}'
+#
+# Run:  ./terraform_main.sh raspberrypi cbs
+# ===========================================
+- name: CBS namespaces + deploy kubeconfigs
+  hosts: os_servers[0]
+  become: true
+  gather_facts: true
+  gather_subset: [min]
+  any_errors_fatal: true
+  vars:
+    kubeconfig_path: /etc/rancher/k3s/k3s.yaml
+    cbs_files_dir: "{{ playbook_dir }}/../../cbs"
+    kubeconfig_template: "{{ playbook_dir }}/../../jenkins/kubeconfig.j2"   # same format Jenkins itself uses
+    cbs_namespaces: [cbs-uat, cbs-prod]
+    cbs_rotate_tokens: false
+    cbs_output_dir: "{{ inventory_dir }}/jenkins"        # on YOUR machine: <target>/output/jenkins
+    access_info_dir: "{{ (playbook_dir ~ '/../../access-info') | realpath }}"
+
+  tasks:
+    # ==========================================
+    # Pre-flight
+    # ==========================================
+    - name: Check cbs_namespaces
+      assert:
+        that:
+          - cbs_namespaces | length > 0
+          - cbs_namespaces | select('match', '^cbs-[a-z0-9-]+$') | list | length == cbs_namespaces | length
+        fail_msg: "cbs_namespaces must be a list of names starting with 'cbs-', got {{ cbs_namespaces }}"
+
+    - name: Verify K3s is reachable
+      command: kubectl get --raw /readyz
+      environment:
+        KUBECONFIG: "{{ kubeconfig_path }}"
+      changed_when: false
+
+    # ==========================================
+    # Namespaces, ServiceAccounts, RBAC, token Secrets
+    # ==========================================
+    - name: Rotate tokens — delete the old cbs-deployer-token Secrets
+      command: kubectl -n {{ item }} delete secret cbs-deployer-token --ignore-not-found
+      environment:
+        KUBECONFIG: "{{ kubeconfig_path }}"
+      loop: "{{ cbs_namespaces }}"
+      register: rotate_result
+      changed_when: "'deleted' in rotate_result.stdout"
+      when: cbs_rotate_tokens | bool
+
+    - name: Render CBS RBAC manifest
+      template:
+        src: "{{ cbs_files_dir }}/rbac.yml.j2"
+        dest: /tmp/cbs-rbac.yml
+        mode: "0600"
+
+    - name: Apply namespaces / ServiceAccounts / RoleBindings / token Secrets
+      command: kubectl apply -f /tmp/cbs-rbac.yml
+      environment:
+        KUBECONFIG: "{{ kubeconfig_path }}"
+      register: rbac_apply
+      changed_when: "'created' in rbac_apply.stdout or 'configured' in rbac_apply.stdout"
+
+    - name: Show apply result
+      debug:
+        var: rbac_apply.stdout_lines
+
+    - name: Remove temporary manifest
+      file:
+        path: /tmp/cbs-rbac.yml
+        state: absent
+
+    - name: Wait for the cbs-deployer tokens
+      command: kubectl -n {{ item }} get secret cbs-deployer-token -o jsonpath={.data.token}
+      environment:
+        KUBECONFIG: "{{ kubeconfig_path }}"
+      register: cbs_tokens
+      until: cbs_tokens.stdout | length > 0
+      retries: 20
+      delay: 3
+      changed_when: false
+      no_log: true
+      loop: "{{ cbs_namespaces }}"
+
+    - name: Read cluster CA
+      command: kubectl -n {{ cbs_namespaces[0] }} get secret cbs-deployer-token -o 'jsonpath={.data.ca\.crt}'
+      environment:
+        KUBECONFIG: "{{ kubeconfig_path }}"
+      register: cluster_ca
+      changed_when: false
+      no_log: true
+
+    # ==========================================
+    # Deploy kubeconfigs (server = in-cluster API: the Jenkins agents run inside K3s)
+    # ==========================================
+    - name: Render deploy kubeconfigs on the server (/root/kubeconfig-<ns>)
+      template:
+        src: "{{ kubeconfig_template }}"
+        dest: "/root/kubeconfig-{{ item.item }}"
+        owner: root
+        group: root
+        mode: "0600"
+      vars:
+        kc_server: "https://kubernetes.default.svc"
+        kc_ca: "{{ cluster_ca.stdout }}"
+        kc_user: cbs-deployer
+        kc_token: "{{ item.stdout | b64decode }}"
+        kc_namespace: "{{ item.item }}"
+      loop: "{{ cbs_tokens.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      no_log: true
+
+    # kubernetes.default.svc only resolves inside Pods → test through 127.0.0.1:6443
+    # (the K3s API certificate is valid for both names).
+    - name: Test each kubeconfig — must be allowed in its own namespace
+      command: >
+        kubectl --kubeconfig /root/kubeconfig-{{ item }} --server https://127.0.0.1:6443
+        auth can-i create secrets -n {{ item }}
+      register: can_own
+      changed_when: false
+      failed_when: can_own.stdout | trim != 'yes'
+      loop: "{{ cbs_namespaces }}"
+
+    - name: Test each kubeconfig — must be DENIED in kube-system (isolation)
+      command: >
+        kubectl --kubeconfig /root/kubeconfig-{{ item }} --server https://127.0.0.1:6443
+        auth can-i create secrets -n kube-system
+      register: can_other
+      changed_when: false
+      failed_when: can_other.stdout | trim != 'no'
+      loop: "{{ cbs_namespaces }}"
+
+    - name: "[LOCAL] Create {{ cbs_output_dir }}"
+      file:
+        path: "{{ cbs_output_dir }}"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
+      become: false
+
+    - name: Fetch deploy kubeconfigs to your machine
+      fetch:
+        src: "/root/kubeconfig-{{ item }}"
+        dest: "{{ cbs_output_dir }}/kubeconfig-{{ item }}"
+        flat: true
+      loop: "{{ cbs_namespaces }}"
+      register: fetched
+
+    - name: "[LOCAL] Restrict kubeconfig permissions"
+      file:
+        path: "{{ cbs_output_dir }}/kubeconfig-{{ item }}"
+        mode: "0600"
+      loop: "{{ cbs_namespaces }}"
+      delegate_to: localhost
+      become: false
+
+    # ==========================================
+    # Summary
+    # ==========================================
+    - name: Build access info
+      set_fact:
+        cbs_access_info: |
+          ===========================================================
+          CBS NAMESPACES + DEPLOY KUBECONFIGS  (generated {{ ansible_date_time.iso8601 }})
+          ===========================================================
+          Namespaces       : {{ cbs_namespaces | join(', ') }}
+          ServiceAccount   : cbs-deployer  (role "admin" in its own namespace only — checked)
+          Tokens           : {{ 'ROTATED — old kubeconfigs no longer work' if (cbs_rotate_tokens | bool) else 'unchanged if they already existed' }}
+          Changed files    : {{ fetched.results | selectattr('changed') | map(attribute='item') | list | join(', ') | default('none', true) }}
+
+          -----------------------------------------------------------
+          Upload to Jenkins (Manage Jenkins → Credentials → System → Global)
+          Kind "Secret file". New credential: type the ID exactly. Existing: Update → upload.
+          -----------------------------------------------------------
+          {% for ns in cbs_namespaces %}
+            {{ cbs_output_dir }}/kubeconfig-{{ ns }}  →  ID kubeconfig-{{ ns }}
+          {% endfor %}
+          Only needed when "Changed files" above lists it (or the credential is new).
+          Copy the file as-is (scp) — do not open/save it in a Windows editor.
+
+          -----------------------------------------------------------
+          Useful commands (on {{ inventory_hostname }})
+          -----------------------------------------------------------
+            sudo kubectl get ns -l app.kubernetes.io/part-of=cbs
+            sudo kubectl --kubeconfig /root/kubeconfig-cbs-uat --server https://127.0.0.1:6443 auth can-i --list -n cbs-uat
+          Rotate tokens : ./terraform_main.sh <target> cbs   → option "Rotate deploy tokens"
+          Delete        : ./terraform_main.sh <target> cbs-delete
+          ===========================================================
+
+    - name: Display summary
+      debug:
+        msg: "{{ cbs_access_info.split('\n') }}"
+
+    - name: Save access information on the server (/root/cbs-access-info.txt)
+      copy:
+        dest: /root/cbs-access-info.txt
+        content: "{{ cbs_access_info }}"
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: "[LOCAL] Ensure local access-info directory exists"
+      file:
+        path: "{{ access_info_dir }}"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
+      become: false
+
+    - name: "[LOCAL] Save access information (ansible-common/access-info/, git-ignored)"
+      copy:
+        dest: "{{ access_info_dir }}/{{ inventory_hostname }}-cbs-access-info.txt"
+        content: "{{ cbs_access_info }}"
+        mode: "0600"
+      delegate_to: localhost
+      become: false

@@ -5,7 +5,7 @@
 #   target:  digitalocean | gke | raspberrypi
 #   command: all | init | validate | plan | apply | output | destroy | test |
 #            ansible | rancher | argocd | prometheus | grafana | logging | jenkins |
-#            postgres | mongodb | redis | rabbitmq |
+#            postgres | mongodb | redis | rabbitmq | cbs | cbs-delete |
 #            install | uninstall | help
 #
 # Examples:
@@ -36,7 +36,7 @@ Usage: $0 <target> <command>
   target:  digitalocean | gke | raspberrypi
   command: all | init | validate | plan | apply | output | destroy | test |
            ansible | rancher | argocd | prometheus | grafana | logging | jenkins |
-           postgres | mongodb | redis | rabbitmq |
+           postgres | mongodb | redis | rabbitmq | cbs | cbs-delete |
            install | uninstall | help
 EOF
     exit 0
@@ -57,6 +57,7 @@ SERVER="os_servers"
 # Shared, provider-agnostic assets
 P_INSTALL="$COMMON_DIR/playbooks/install"
 P_UNINSTALL="$COMMON_DIR/playbooks/uninstall"
+P_CBS="$COMMON_DIR/playbooks/cbs"          # CBS namespaces + Jenkins deploy kubeconfigs (create / delete)
 ARGOCD_DIR="$COMMON_DIR/argocd"
 CERT_DIR="$COMMON_DIR/certificate"
 
@@ -92,8 +93,10 @@ require_inventory() {
   fi
 }
 
+# run_playbook <name> <playbook> [extra ansible-playbook args, e.g. -e '{"k": "v"}']
 run_playbook() {
   local name="$1" file="$2"
+  shift 2
   require_inventory || return 1
   resolve_group_vars || return 1
   if [ ! -f "$file" ]; then
@@ -101,7 +104,7 @@ run_playbook() {
     return 1
   fi
   print_info "Running $name: $file"
-  ansible-playbook -i "$INVENTORY" "$file" "${EXTRA_VARS[@]}"
+  ansible-playbook -i "$INVENTORY" "$file" "${EXTRA_VARS[@]}" "$@"
   print_success "$name completed"
 }
 
@@ -256,6 +259,45 @@ uninstall_databases_menu() {
   esac
 }
  
+# ---- CBS namespaces sub-menus (install option 8 / uninstall option 8) ----
+# Namespaces cbs-uat / cbs-prod + ServiceAccount cbs-deployer + deploy kubeconfigs
+# (<target>/output/jenkins/kubeconfig-cbs-*). Independent of the Jenkins install.
+install_cbs_menu() {
+  echo "CBS namespaces + Jenkins deploy kubeconfigs:"
+  echo "  1) Create / repair cbs-uat + cbs-prod and write kubeconfigs (safe to re-run, tokens kept)"
+  echo "  2) Rotate deploy tokens (new kubeconfigs — the current Jenkins credentials stop working)"
+  echo "  3) Back"
+  read -r -p "Enter choice [1-3]: " c
+  case $c in
+    1) run_playbook "CBS namespaces" "$P_CBS/create.yml" ;;
+    2) print_warning "After this, Update kubeconfig-cbs-uat / kubeconfig-cbs-prod in Jenkins or deploys fail (401)."
+       read -r -p "Type 'yes' to rotate: " confirm
+       if [ "$confirm" = "yes" ]; then
+         run_playbook "CBS namespaces (rotate tokens)" "$P_CBS/create.yml" -e cbs_rotate_tokens=true
+       else
+         print_info "Cancelled"
+       fi ;;
+    3) return 0 ;;
+    *) print_error "Invalid choice" ;;
+  esac
+}
+
+uninstall_cbs_menu() {
+  echo "Delete CBS namespace(s) — app, secrets, deploy kubeconfig (asks to confirm):"
+  echo "  1) cbs-uat only"
+  echo "  2) cbs-prod only   (also deletes the pre-deploy DB backups PVC)"
+  echo "  3) Both"
+  echo "  4) Back"
+  read -r -p "Enter choice [1-4]: " c
+  case $c in
+    1) run_playbook "Delete cbs-uat"  "$P_CBS/delete.yml" -e '{"cbs_namespaces": ["cbs-uat"]}' ;;
+    2) run_playbook "Delete cbs-prod" "$P_CBS/delete.yml" -e '{"cbs_namespaces": ["cbs-prod"]}' ;;
+    3) run_playbook "Delete cbs-uat + cbs-prod" "$P_CBS/delete.yml" ;;
+    4) return 0 ;;
+    *) print_error "Invalid choice" ;;
+  esac
+}
+
 install_menu() {
   echo "Select installation option:"
   echo "  1) Ansible (Python3, pip, Ansible)"
@@ -265,8 +307,9 @@ install_menu() {
   echo "  5) Logging (Elasticsearch + Kibana + Alloy/Fluent Bit shipper)"
   echo "  6) Jenkins (controller on first host, build agents as Pods on the others)"
   echo "  7) Databases (PostgreSQL / MongoDB / Redis / RabbitMQ) ->"
-  echo "  8) All of the above (1-5, without Jenkins / databases)"
-  echo "  9) Skip"
+  echo "  8) CBS namespaces + Jenkins deploy kubeconfigs (cbs-uat / cbs-prod) ->"
+  echo "  9) All of the above (1-5, without Jenkins / databases / CBS)"
+  echo " 10) Skip"
   read -p "Enter choice: " c
   case "$c" in
     1) run_playbook "Install Ansible"       "$P_INSTALL/ansible.yml" ;;
@@ -276,7 +319,8 @@ install_menu() {
     5) run_playbook "Install Logging"       "$P_INSTALL/logging.yml" ;;
     6) run_playbook "Install Jenkins"       "$P_INSTALL/jenkins.yml" ;;
     7) install_databases_menu ;;
-    8) run_playbook "Install Ansible"       "$P_INSTALL/ansible.yml"
+    8) install_cbs_menu ;;
+    9) run_playbook "Install Ansible"       "$P_INSTALL/ansible.yml"
        run_rancher
        run_playbook "Install ArgoCD"        "$P_INSTALL/argocd.yml"
        run_playbook "Install Prometheus"    "$P_INSTALL/prometheus.yml"
@@ -284,7 +328,7 @@ install_menu() {
        # on when it finds logging.yml's otel-collector.
        run_playbook "Install Logging"       "$P_INSTALL/logging.yml"
        run_playbook "Install Grafana stack" "$P_INSTALL/grafana.yml" ;;
-    9) print_info "Skipping software installation" ;;
+   10) print_info "Skipping software installation" ;;
     *) print_error "Invalid choice" ;;
   esac
 }
@@ -296,9 +340,10 @@ uninstall_menu() {
   echo "  3) ArgoCD"
   echo "  4) Rancher & K3s (WARNING: removes entire cluster)"
   echo "  5) Everything (Logging + Grafana stack + Prometheus + ArgoCD + Rancher)"
-  echo "  6) Jenkins (controller + agent namespace; keeps cbs-uat/cbs-prod)"
+  echo "  6) Jenkins (controller + agent namespace; CBS namespaces untouched)"
   echo "  7) Databases ->"
-  echo "  8) Back"
+  echo "  8) CBS namespaces (cbs-uat / cbs-prod) ->"
+  echo "  9) Back"
   read -p "Enter choice: " c
   case "$c" in
     1) uninstall_monitoring_menu ;;
@@ -320,7 +365,8 @@ uninstall_menu() {
        fi ;;
     6) run_playbook "Uninstall Jenkins"    "$P_UNINSTALL/jenkins.yml" ;;
     7) uninstall_databases_menu ;;
-    8) return 0 ;;
+    8) uninstall_cbs_menu ;;
+    9) return 0 ;;
     *) print_error "Invalid choice" ;;
   esac
 }
@@ -369,12 +415,14 @@ Usage: $0 <target> <command>
     mongodb        Install MongoDB     (K3s namespace databases, admin user only)
     redis          Install Redis       (K3s namespace databases, admin password only)
     rabbitmq       Install RabbitMQ    (K3s namespace databases, admin user + UI)
+    cbs            CBS namespaces cbs-uat/cbs-prod + Jenkins deploy kubeconfigs (create / repair / rotate)
+    cbs-delete     Delete CBS namespace(s) (asks which one, then a typed confirmation)
     install        Show install menu
     uninstall      Show uninstall menu
     help           Show this help
  
 Shared assets (used for every target):
-  Playbooks:    ansible-common/playbooks/{install,uninstall}/
+  Playbooks:    ansible-common/playbooks/{install,uninstall,cbs}/
   ArgoCD:       ansible-common/argocd/
   Certificates: ansible-common/certificate/
  
@@ -413,6 +461,8 @@ case "$COMMAND" in
   mongodb)    run_playbook "Install MongoDB"       "$P_INSTALL/mongodb.yml" ;;
   redis)      run_playbook "Install Redis"         "$P_INSTALL/redis.yml" ;;
   rabbitmq)   run_playbook "Install RabbitMQ"      "$P_INSTALL/rabbitmq.yml" ;;
+  cbs)        install_cbs_menu ;;
+  cbs-delete) uninstall_cbs_menu ;;
   install)    install_menu ;;
   uninstall)  uninstall_menu ;;
   help|*)     show_help ;;
