@@ -32,6 +32,8 @@
     argocd_namespace: argocd
     db_size: "{{ rabbitmq_storage_size | default('5Gi') }}"
     db_host: "rabbitmq.{{ db_namespace }}.svc.cluster.local"
+    # Management UI through Traefik + Cloudflare Tunnel; "" = no Ingress (port-forward only)
+    ui_domain: "{{ rabbitmq_domain | default('') }}"
     access_info_dir: "{{ (playbook_dir ~ '/../../access-info') | realpath }}"
 
   tasks:
@@ -146,6 +148,30 @@
               - {name: amqp, port: 5672, targetPort: 5672}
               - {name: management, port: 15672, targetPort: 15672}
           ---
+          {% if ui_domain | length > 0 %}
+          # Management UI: https://{{ ui_domain }} (Cloudflare TLS) -> Traefik :80 -> svc rabbitmq:15672
+          apiVersion: networking.k8s.io/v1
+          kind: Ingress
+          metadata:
+            name: rabbitmq-management
+            namespace: {{ db_namespace }}
+            labels: {app.kubernetes.io/name: rabbitmq}
+            annotations:
+              traefik.ingress.kubernetes.io/router.entrypoints: web
+          spec:
+            ingressClassName: traefik
+            rules:
+              - host: {{ ui_domain }}
+                http:
+                  paths:
+                    - path: /
+                      pathType: Prefix
+                      backend:
+                        service:
+                          name: rabbitmq
+                          port: {name: management}
+          ---
+          {% endif %}
           apiVersion: apps/v1
           kind: StatefulSet
           metadata:
@@ -260,9 +286,13 @@
           Admin       : admin / {{ rabbitmq_admin_password }}   (vhost /)
           Admin URI   : amqp://admin:{{ rabbitmq_admin_password }}@{{ db_host }}:5672/
 
-          Management UI from your laptop (keep the terminal open):
-            on {{ first_master }}:  sudo kubectl -n {{ db_namespace }} port-forward --address 0.0.0.0 svc/rabbitmq 15672:15672
-            then open http://<{{ first_master }}-ip>:15672  and log in as admin
+          Management UI from your laptop (log in as admin):
+          {% if ui_domain | length > 0 %}
+            https://{{ ui_domain }}   (Ingress rabbitmq-management, Traefik → svc rabbitmq:15672)
+          {% endif %}
+            or port-forward (keep the terminal open):
+              on {{ first_master }}:  sudo kubectl -n {{ db_namespace }} port-forward --address 0.0.0.0 svc/rabbitmq 15672:15672
+              then open http://<{{ first_master }}-ip>:15672
 
           Create a vhost + user for a project (example, on {{ first_master }}):
             R="sudo kubectl -n {{ db_namespace }} exec rabbitmq-0 -- rabbitmqctl"
@@ -282,5 +312,6 @@
       debug:
         msg:
           - "RabbitMQ is running: {{ db_host }}:5672 (UI :15672, admin: admin)"
+          - "Management UI: {{ ('https://' ~ ui_domain) if ui_domain | length > 0 else 'port-forward only (rabbitmq_domain not set)' }}"
           - "Access info: {{ access_info_dir }}/{{ first_master }}-rabbitmq-access-info.txt"
       run_once: true
