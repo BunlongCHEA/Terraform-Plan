@@ -89,6 +89,8 @@
         msg:
           - "Deleted: {{ cbs_namespaces | join(', ') }}"
           - "Jenkins credentials {{ cbs_namespaces | map('regex_replace', '^', 'kubeconfig-') | join(', ') }} are now INVALID (401)."
-          - "Recreate: ./terraform_main.sh <target> cbs  → then Update those credentials in Jenkins."
+          - "Next: CBS namespaces + deploy kubeconfigs → ./terraform_main.sh <target> cbs"
+          - "  → recreates the namespace(s) and writes <target>/output/jenkins/kubeconfig-cbs-*"
+          - "  → then Manage Jenkins → Credentials → System → Global → Update kubeconfig-<ns> (same ID, upload the new file)."
           - "Shared databases untouched. To drop the CBS data too (in namespace databases):"
           - "  sudo kubectl -n databases exec -it postgres-0 -- psql -U postgres -c 'DROP DATABASE cbs_uat;'"

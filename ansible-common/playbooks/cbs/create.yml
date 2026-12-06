@@ -184,14 +184,26 @@
           Changed files    : {{ fetched.results | selectattr('changed') | map(attribute='item') | list | join(', ') | default('none', true) }}
 
           -----------------------------------------------------------
-          Upload to Jenkins (Manage Jenkins → Credentials → System → Global)
-          Kind "Secret file". New credential: type the ID exactly. Existing: Update → upload.
+          Next: upload the deploy kubeconfigs to Jenkins
           -----------------------------------------------------------
           {% for ns in cbs_namespaces %}
             {{ cbs_output_dir }}/kubeconfig-{{ ns }}  →  ID kubeconfig-{{ ns }}
           {% endfor %}
           Only needed when "Changed files" above lists it (or the credential is new).
-          Copy the file as-is (scp) — do not open/save it in a Windows editor.
+          Existing credential: Update → upload the new file. Copy it as-is (scp) —
+          do not open/save it in a Windows editor (CRLF).
+
+          -----------------------------------------------------------
+          Credentials to create (Manage Jenkins → Credentials → System → Global)
+          Fill in the ID field EXACTLY as below — the Jenkinsfile looks them up by ID.
+          -----------------------------------------------------------
+            gitlab-repo           Username+Password  GitLab user + PAT (read_repository)
+            gitlab-registry-push  Username+Password  deploy token (read+write_registry)
+            gitlab-registry-pull  Username+Password  deploy token (read_registry)
+            kubeconfig-cbs-uat    Secret file        {{ cbs_output_dir }}/kubeconfig-cbs-uat
+            kubeconfig-cbs-prod   Secret file        {{ cbs_output_dir }}/kubeconfig-cbs-prod
+            cbs-uat-env           Secret file        filled deploy/cbs.env.example (CBS repo, LF line endings)
+            cbs-prod-env          Secret file        filled deploy/cbs.env.example (CBS repo, LF line endings)
 
           -----------------------------------------------------------
           Useful commands (on {{ inventory_hostname }})

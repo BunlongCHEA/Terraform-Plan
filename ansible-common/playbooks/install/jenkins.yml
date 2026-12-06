@@ -518,24 +518,6 @@
           K8s kubeconfig   : {{ jenkins_home }}/.kube/config (namespace {{ jenkins_agent_namespace }})
 
           -----------------------------------------------------------
-          Next: CBS namespaces + deploy kubeconfigs (separate playbook)
-          -----------------------------------------------------------
-            ./terraform_main.sh <target> cbs
-            → creates cbs-uat / cbs-prod and writes <target>/output/jenkins/kubeconfig-cbs-*
-
-          -----------------------------------------------------------
-          Credentials to create (Manage Jenkins → Credentials → System → Global)
-          Fill in the ID field EXACTLY as below — the Jenkinsfile looks them up by ID.
-          -----------------------------------------------------------
-            gitlab-repo           Username+Password  GitLab user + PAT (read_repository)
-            gitlab-registry-push  Username+Password  deploy token (read+write_registry)
-            gitlab-registry-pull  Username+Password  deploy token (read_registry)
-            kubeconfig-cbs-uat    Secret file        from "./terraform_main.sh <target> cbs"
-            kubeconfig-cbs-prod   Secret file        from "./terraform_main.sh <target> cbs"
-            cbs-uat-env           Secret file        filled deploy/cbs.env.example (CBS repo, LF line endings)
-            cbs-prod-env          Secret file        filled deploy/cbs.env.example (CBS repo, LF line endings)
-
-          -----------------------------------------------------------
           Cloudflare (Zero Trust dashboard)
           -----------------------------------------------------------
           1. Networks → Tunnels → <tunnel running on {{ jenkins_controller }}> → Public Hostname → Add
