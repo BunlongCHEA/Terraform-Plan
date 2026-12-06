@@ -1,5 +1,30 @@
 ---
 # ===========================================
+#  You (browser) ──1──► Cloudflare Access              GitLab (repo + registry)
+#                             │                          ▲            ▲
+#                          tunnel                        │2 poll      │6 clone / push
+# ┌───────────────────────────┼─ k8plus (single node) ───┼────────────┼──────┐
+# │ Host OS (systemd)         ▼                          │            │      │
+# │   ┌──────────────────────────┐                       │            │      │
+# │   │ cloudflared → :8080      │                       │            │      │
+# │   └────────────┬─────────────┘                       │            │      │
+# │                ▼                                     │            │      │
+# │   ┌──────────────────────────┐ ──3 create pod──► ┌───┴────────────┼───┐  │
+# │   │ Jenkins controller :8080 │                   │ K3s API :6443  │   │  │
+# │   │ (apt, 0 executors)       │                   └───────┬────────┼───┘  │
+# │   └──────────────────────────┘                           ▼        │      │
+# │                ▲                                 ┌────────────────┴───┐  │
+# │                └──────4 WebSocket :8080───────── │ Agent pod          │  │
+# │                                                  │ ns jenkins         │  │
+# │   ┌──────────────────────────┐ ◄──5 hostPath──── │ (1 per build)      │  │
+# │   │ /var/lib/jenkins-cache   │                   └─────────┬──────────┘  │
+# │   │ m2 / trivy / bin         │                             │6 deploy     │
+# │   └──────────────────────────┘                             ▼             │
+# │                                                  ┌────────────────────┐  │
+# │                                       K3s ─────► │ CBS app            │  │
+# │                                                  │ cbs-uat / cbs-prod │  │
+# │                                                  └────────────────────┘  │
+# └──────────────────────────────────────────────────────────────────────────┘
 # Ansible Playbook: Jenkins for CBS CI/CD
 #
 #   Controller : first host in inventory (pi5, the K3s master) — installed
@@ -9,7 +34,10 @@
 #                builds scale out instead of queueing on the Pi.
 #
 # K3s namespace jenkins, one pod per build, deleted when the build finishes
-#   kubectl -n jenkins get pods -w => during a build
+#   How to see during a build => kubectl -n jenkins get pods -w
+#
+# Created in K3s by a plain => kubectl apply -f /tmp/jenkins-rbac.yml
+#   How to see ServiceAccount, Role/RoleBinding, token Secret => kubectl get all,sa,role -n jenkins | or Rancher → namespace jenkins
 #
 # What it does
 #   1. [all]        facts; [agent nodes] cache dirs /var/lib/jenkins-cache
