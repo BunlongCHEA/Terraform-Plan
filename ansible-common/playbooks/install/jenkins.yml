@@ -8,6 +8,9 @@
 #                by the Jenkins Kubernetes plugin — one Pod per build, so
 #                builds scale out instead of queueing on the Pi.
 #
+# K3s namespace jenkins, one pod per build, deleted when the build finishes
+#   kubectl -n jenkins get pods -w => during a build
+#
 # What it does
 #   1. [all]        facts; [agent nodes] cache dirs /var/lib/jenkins-cache
 #   2. [controller] Java + Jenkins LTS (apt repo), plugins, JCasC, systemd override

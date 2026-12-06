@@ -4,10 +4,17 @@ ansible_pip_version: "latest"
 python_pip_version: "latest"
 
 # --- K3s + Rancher stack (rancher.yml / rancher_multi.yml) ---
-k3s_version: "v1.36.4+k3s1"
-rancher_version: "v2.15.2"
-cert_manager_version: "1.21.2"
-helm_version: "v4.3.0"
+# https://github.com/k3s-io/k3s/releases
+k3s_version: "v1.37.3+k3s1"
+
+# https://github.com/rancher/rancher/releases       ("Kubernetes Versions for RKE2/K3s" in each release note)
+rancher_version: "v2.16.0"
+
+# https://github.com/cert-manager/cert-manager/releases
+cert_manager_version: "1.21.3"
+
+# https://github.com/helm/helm/releases
+helm_version: "v4.3.2"
 
 # --- ArgoCD (argocd.yml) ---
 argocd_version: "stable"
