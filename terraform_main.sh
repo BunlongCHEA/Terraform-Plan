@@ -2,7 +2,7 @@
 # Usage:
 #   ./terraform_main.sh <target> <command>
 #
-#   target:  digitalocean | gke | raspberrypi
+#   target:  digitalocean | gke | local
 #   command: all | init | validate | plan | apply | output | destroy | test |
 #            ansible | rancher | argocd | prometheus | grafana | logging | jenkins |
 #            postgres | mongodb | redis | rabbitmq | cbs | cbs-delete |
@@ -11,7 +11,7 @@
 # Examples:
 #   ./terraform_main.sh digitalocean all
 #   ./terraform_main.sh gke rancher
-#   ./terraform_main.sh raspberrypi uninstall
+#   ./terraform_main.sh local uninstall
 # ==========================================================================
 set -euo pipefail
 
@@ -29,11 +29,11 @@ TARGET="${1:-}"
 COMMAND="${2:-help}"
 
 case "$TARGET" in
-  digitalocean|gke|raspberrypi) ;;
+  digitalocean|gke|local) ;;
   ""|help|-h|--help)
     cat <<EOF
 Usage: $0 <target> <command>
-  target:  digitalocean | gke | raspberrypi
+  target:  digitalocean | gke | local
   command: all | init | validate | plan | apply | output | destroy | test |
            ansible | rancher | argocd | prometheus | grafana | logging | jenkins |
            postgres | mongodb | redis | rabbitmq | cbs | cbs-delete |
@@ -43,7 +43,7 @@ EOF
     ;;
   *)
     print_error "Unknown target: '$TARGET'"
-    echo "Usage: $0 <digitalocean|gke|raspberrypi> <command>"
+    echo "Usage: $0 <digitalocean|gke|local> <command>"
     exit 1
     ;;
 esac
@@ -118,8 +118,8 @@ run_rancher() {
   host_count=$(grep -c "ansible_host=" "$INVENTORY" 2>/dev/null || echo "0")
  
   echo "Select installation mode:"
-  echo "  1) Single node (first server only)"
-  echo "  2) Multi-node cluster (all $host_count servers)"
+  echo "  1) Single node, simple (rancher.yml, first server only, SQLite — can add workers, NOT more masters)"
+  echo "  2) Cluster (rancher_multi.yml, all $host_count server(s), embedded etcd — works with 1 node, add nodes later)"
   read -p "Choice [1-2]: " install_mode
  
   case "$install_mode" in
@@ -162,8 +162,8 @@ terraform_output()   { print_header "terraform output ($TARGET)";   tf output; }
 terraform_destroy() {
   print_header "terraform destroy ($TARGET)"
   print_warning "This will destroy all Terraform-managed resources for $TARGET!"
-  if [ "$TARGET" = "raspberrypi" ]; then
-    print_info "raspberrypi: only removes generated local files (inventory, output/) — your physical Pi is never touched."
+  if [ "$TARGET" = "local" ]; then
+    print_info "local: only removes generated local files (inventory, output/) — your physical hosts are never touched."
   fi
   read -p "Are you sure? (yes/no): " confirm
   if [ "$confirm" = "yes" ]; then
@@ -394,7 +394,7 @@ show_help() {
   cat <<EOF
 Usage: $0 <target> <command>
  
-  target:  digitalocean | gke | raspberrypi
+  target:  digitalocean | gke | local
   command:
     all            Full workflow: init -> apply -> choose installation
     init           terraform init
@@ -433,7 +433,7 @@ Target-local assets (kept separate per target):
 Examples:
   $0 digitalocean all
   $0 gke rancher
-  $0 raspberrypi uninstall
+  $0 local uninstall
 EOF
 }
  

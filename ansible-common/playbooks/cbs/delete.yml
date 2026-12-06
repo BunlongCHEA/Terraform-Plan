@@ -14,7 +14,7 @@
 #   Default: both namespaces. Only some:
 #     -e '{"cbs_namespaces": ["cbs-uat"]}'
 #
-# Run:  ./terraform_main.sh raspberrypi cbs-delete
+# Run:  ./terraform_main.sh local cbs-delete
 # ===========================================
 - name: Delete CBS namespaces
   hosts: os_servers[0]

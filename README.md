@@ -10,7 +10,7 @@ Terraform-Plan/
 ├── ansible-common/     # shared playbooks, ArgoCD + certificate templates, shared group_vars
 ├── digitalocean/       # creates Droplet(s) → inventory for Ansible
 ├── gke/                # creates GCE VM(s)  → inventory for Ansible
-├── raspberrypi/        # existing host(s), no VM created — inventory only
+├── local/              # existing host(s), no VM created — inventory only
 ├── connect_k3s.sh      # SSH tunnel + kubeconfig for local kubectl
 └── argo_dockerapp/     # deploy apps (ELK, RabbitMQ) onto the cluster — see its own README
 ```
@@ -133,7 +133,7 @@ Notes:
 - Terraform generates `~/.ssh/id_rsa_gke` (+ `.pub`) on first `apply` and injects it via VM metadata for `ssh_user` (default `ubuntu`).
 - Terraform only opens **TCP 22** in the firewall (`<project_name>-allow-ssh`). Open 80/443/6443 yourself if you need them from the internet, or publish through Cloudflare Tunnel.
 
-### 2.3 Existing Host / Raspberry Pi (`raspberrypi`)
+### 2.3 Existing Host / Raspberry Pi (`local`)
 
 No cloud account needed — Terraform creates **no VM** here, it only renders an Ansible inventory for machines you already own.
 
@@ -234,21 +234,23 @@ ssh_user       = "ubuntu"
 project_name   = "ansible-lab"
 ```
 
-### 3.3 Raspberry Pi / existing hosts — `raspberrypi/variable.tf` + `terraform.tfvars`
+### 3.3 Raspberry Pi / existing hosts — `local/variable.tf` + `terraform.tfvars`
 
 This target needs **both** files copied:
 ```bash
-cp raspberrypi/variable.tf.example     raspberrypi/variable.tf
-cp raspberrypi/terraform.tfvars.example raspberrypi/terraform.tfvars
+cp local/variable.tf.example     local/variable.tf
+cp local/terraform.tfvars.example local/terraform.tfvars
 ```
-Edit `raspberrypi/terraform.tfvars` — `ansible_host` must match a `Host` alias from section 2.3:
+Edit `local/terraform.tfvars` — `ansible_host` must match a `Host` alias from section 2.3:
 ```hcl
 project_name = "ansible-lab"
 
 pi_hosts = [
-  { name = "pi5-1", ansible_host = "pi5-1", ansible_user = "pi-admin" },
-  { name = "k8-1",  ansible_host = "k8-1",  ansible_user = "pi-admin" },
-  # first entry = Rancher server in single-node mode
+  # FIRST entry = K3s first master (cluster-init). Never reorder once installed —
+  # always APPEND new nodes below it.
+  { name = "k8plus", ansible_host = "k8plus", ansible_user = "long-admin" },
+  # { name = "pi5-1", ansible_host = "pi5-1", ansible_user = "pi-admin" },  # moved to another project
+  # { name = "k8-3",  ansible_host = "k8-3",  ansible_user = "long-admin" }, # future node: uncomment, apply, re-run rancher option 2
 ]
 
 ssh_config_path = "~/.ssh/config"
@@ -267,8 +269,8 @@ The runner looks for values in this order:
 Create one of them:
 ```bash
 # Per target (recommended)
-mkdir -p raspberrypi/group_vars
-cp ansible-common/group_vars/all.yml.example raspberrypi/group_vars/all.yml
+mkdir -p local/group_vars
+cp ansible-common/group_vars/all.yml.example local/group_vars/all.yml
 
 # OR one shared file for every target
 cp ansible-common/group_vars/all.yml.example ansible-common/group_vars/all.yml
@@ -292,7 +294,7 @@ log_shipper    : "alloy"                 # alloy | fluent-bit | none
 |---|---|---|---|
 | digitalocean | ✅ | — (in repo) | ✅ per-target or shared |
 | gke | ✅ | — (in repo) | ✅ per-target or shared |
-| raspberrypi | ✅ | ✅ copy from `.example` | ✅ per-target or shared |
+| local | ✅ | ✅ copy from `.example` | ✅ per-target or shared |
 
 ---
 
@@ -345,7 +347,7 @@ ssh pi5-1                                                   # Raspberry Pi
 ### 5.1 Syntax
 ```bash
 ./terraform_main.sh <target> <command>
-#   target : digitalocean | gke | raspberrypi
+#   target : digitalocean | gke | local
 ```
 Always run from the **project root**. The script `cd`s into the target folder for Terraform and uses the shared playbooks in `ansible-common/`.
 
@@ -356,7 +358,7 @@ Always run from the **project root**. The script `cd`s into the target folder fo
 ./terraform_main.sh digitalocean apply      # 3. create VM(s) (no prompt) + write output/inventory.ini
 ./terraform_main.sh digitalocean test       # 4. Ansible ping (section 4.2)
 ```
-Replace `digitalocean` with `gke` or `raspberrypi`. For `raspberrypi`, `apply` creates nothing remote — it only renders the inventory.
+Replace `digitalocean` with `gke` or `local`. For `local`, `apply` creates nothing remote — it only renders the inventory.
 
 > ⚠️ `apply` runs with `-auto-approve` — always run `plan` first on cloud targets, because it starts billing immediately.
 
@@ -387,7 +389,7 @@ Or pick from a menu:
 
 ### 5.4 One-shot full workflow
 ```bash
-./terraform_main.sh raspberrypi all
+./terraform_main.sh local all
 ```
 Runs: create dirs → `init` → `validate` → `plan` → asks **yes/no** → `apply` → `output` → waits 30 s → `test` → install menu.
 

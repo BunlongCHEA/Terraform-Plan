@@ -13,7 +13,7 @@
 #   Data      : local-path volume on the node labelled data-node=true
 #               (2nd host by default — databases_node)
 #
-# Run:  ./terraform_main.sh raspberrypi postgres
+# Run:  ./terraform_main.sh local postgres
 # Info: ansible-common/access-info/<first-master>-postgres-access-info.txt
 # ===========================================
 - name: Install PostgreSQL

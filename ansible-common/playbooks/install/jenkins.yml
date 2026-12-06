@@ -18,11 +18,11 @@
 # NOT here (own lifecycle, see playbooks/cbs/):
 #   CBS namespaces cbs-uat / cbs-prod, ServiceAccount cbs-deployer and the
 #   deploy kubeconfigs kubeconfig-cbs-uat / kubeconfig-cbs-prod
-#     ./terraform_main.sh raspberrypi cbs          (create / repair / rotate)
-#     ./terraform_main.sh raspberrypi cbs-delete   (delete)
+#     ./terraform_main.sh local cbs          (create / repair / rotate)
+#     ./terraform_main.sh local cbs-delete   (delete)
 #
-# Run:   ./terraform_main.sh raspberrypi jenkins
-# Needs: K3s installed (./terraform_main.sh raspberrypi rancher → option 2 multi-node),
+# Run:   ./terraform_main.sh local jenkins
+# Needs: K3s installed (./terraform_main.sh local rancher → option 2 multi-node),
 #        jenkins_admin_password in group_vars/all.yml
 # ===========================================
 

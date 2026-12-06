@@ -27,13 +27,13 @@ kubeconfig-base64.txt
 /gke/run_ansible.bat
 /gke/group_vars/all.yml
 
-/raspberrypi/terraform.tfvars
-/raspberrypi/terraform.tfvars.bkp
-/raspberrypi/terraform.tfstat*
-/raspberrypi/.terraform.lock.hcl
-/raspberrypi/.terraform/*
-/raspberrypi/output/*
-/raspberrypi/rancher/*
-/raspberrypi/run_ansible.bat
-/raspberrypi/group_vars/all.yml
-/raspberrypi/variable.tf
+/local/terraform.tfvars
+/local/terraform.tfvars.bkp
+/local/terraform.tfstat*
+/local/.terraform.lock.hcl
+/local/.terraform/*
+/local/output/*
+/local/rancher/*
+/local/run_ansible.bat
+/local/group_vars/all.yml
+/local/variable.tf

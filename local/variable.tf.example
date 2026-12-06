@@ -32,10 +32,15 @@ variable "pi_hosts" {
 
   default = [
     {
-      name         = "pi5-1"
-      ansible_host = "pi5-1-remote"
-      ansible_user = "pi-admin"
+      name         = "k8plus"
+      ansible_host = "k8plus"
+      ansible_user = "long-admin"
     }
+    # {
+    #   name         = "pi5-1"
+    #   ansible_host = "pi5-1-remote"
+    #   ansible_user = "pi-admin"
+    # }
   ]
 }
 

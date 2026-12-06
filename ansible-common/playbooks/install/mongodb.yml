@@ -13,7 +13,7 @@
 #               the bedag/raw chart; the admin Secret is created by Ansible, not ArgoCD
 #   Data      : local-path volume on the node labelled data-node=true
 #
-# Run:  ./terraform_main.sh raspberrypi mongodb
+# Run:  ./terraform_main.sh local mongodb
 # Info: ansible-common/access-info/<first-master>-mongodb-access-info.txt
 # ===========================================
 - name: Install MongoDB

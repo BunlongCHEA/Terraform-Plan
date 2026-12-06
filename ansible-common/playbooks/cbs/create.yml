@@ -16,7 +16,7 @@
 #   Only some namespaces:
 #     -e '{"cbs_namespaces": ["cbs-uat"]}'
 #
-# Run:  ./terraform_main.sh raspberrypi cbs
+# Run:  ./terraform_main.sh local cbs
 # ===========================================
 - name: CBS namespaces + deploy kubeconfigs
   hosts: os_servers[0]
