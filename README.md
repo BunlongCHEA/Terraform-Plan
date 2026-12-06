@@ -417,7 +417,7 @@ Runs: create dirs → `init` → `validate` → `plan` → asks **yes/no** → `
 | `destroy` | Asks `yes`. DO/GKE: deletes the VMs. Raspberry Pi: removes generated local files only — **the physical host is never touched** |
 | `help` | Show usage |
 
-> To remove everything cleanly, run `uninstall` → **5) Everything** — it removes ArgoCD-managed apps before ArgoCD, then Rancher/K3s.
+> To remove everything, run `uninstall` → **5) Everything** — it wipes K3s directly (deletes every app, microservice and PVC at once, no per-app uninstall), plus the Jenkins controller and local access-info files. Add `-e keep_jenkins_home=true` / answer `y` to keep Jenkins jobs. cloudflared and Tailscale are not touched.
 
 ### 5.6 Verify the cluster
 

@@ -1,0 +1,214 @@
+---
+# ===========================================
+# Uninstall EVERYTHING — fast full wipe.
+#
+# Does NOT remove apps one by one. Removing K3s itself deletes every
+# namespace, Deployment, StatefulSet, PVC and local-path volume
+# (/var/lib/rancher/k3s/storage) in one go — ArgoCD, Prometheus, Grafana,
+# Logging, databases, CBS, and any number of microservices.
+#
+# The only things that live OUTSIDE K3s, and are cleaned here explicitly:
+#   - Jenkins controller (apt package + systemd on the first host)
+#   - Jenkins agent build caches (/var/lib/jenkins-cache on every host)
+#   - Helm / kubectl binaries, /root/.kube, KUBECONFIG line in /root/.bashrc
+#   - /root/*-access-info.txt and /root/kubeconfig-cbs-* on the servers
+#   - On YOUR machine: ansible-common/access-info/<host>-*-access-info.txt
+#     and <target>/output/jenkins/ (CBS deploy kubeconfigs)
+#
+# NOT touched: cloudflared (Cloudflare Tunnel), Tailscale, OS packages
+# installed as prerequisites (curl, jq, open-iscsi, nfs-common, ...).
+#
+# Order: Jenkins -> K3s agents -> K3s servers -> leftovers -> local files.
+#
+# Run:   ./terraform_main.sh <target> uninstall   -> option 5
+# Keep Jenkins jobs/credentials:  -e keep_jenkins_home=true
+# ===========================================
+- name: Uninstall everything (K3s wipe + host-level leftovers)
+  hosts: os_servers
+  become: true
+  gather_facts: false
+  vars:
+    first_master: "{{ groups['os_servers'][0] }}"
+    keep_jenkins_home: false
+    access_info_dir: "{{ (playbook_dir ~ '/../../access-info') | realpath }}"
+    cbs_output_dir: "{{ inventory_dir }}/jenkins"
+
+  tasks:
+    # ==========================================
+    # Detect what is installed
+    # ==========================================
+    - name: Check K3s server uninstall script
+      stat:
+        path: /usr/local/bin/k3s-uninstall.sh
+      register: k3s_server_script
+
+    - name: Check K3s agent uninstall script
+      stat:
+        path: /usr/local/bin/k3s-agent-uninstall.sh
+      register: k3s_agent_script
+
+    - name: Check Jenkins service
+      stat:
+        path: /lib/systemd/system/jenkins.service
+      register: jenkins_unit
+
+    # ==========================================
+    # Jenkins controller (host-level, outside K3s)
+    # ==========================================
+    - name: "[JENKINS] Stop and disable Jenkins"
+      systemd:
+        name: jenkins
+        state: stopped
+        enabled: false
+      failed_when: false
+      when:
+        - inventory_hostname == first_master
+        - jenkins_unit.stat.exists
+
+    - name: "[JENKINS] Unhold and purge Jenkins package"
+      shell: |
+        apt-mark unhold jenkins || true
+        DEBIAN_FRONTEND=noninteractive apt-get purge -y jenkins
+      args:
+        executable: /bin/bash
+      failed_when: false
+      when:
+        - inventory_hostname == first_master
+        - jenkins_unit.stat.exists
+
+    - name: "[JENKINS] Remove apt repo, key, systemd override, env file, tools"
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/apt/sources.list.d/jenkins.list
+        - /etc/apt/keyrings/jenkins-keyring.asc
+        - /etc/systemd/system/jenkins.service.d
+        - /etc/jenkins
+        - /opt/jenkins-tools
+      when: inventory_hostname == first_master
+
+    - name: "[JENKINS] Remove Jenkins home (jobs, credentials, history)"
+      file:
+        path: /var/lib/jenkins
+        state: absent
+      when:
+        - inventory_hostname == first_master
+        - not (keep_jenkins_home | bool)
+
+    - name: "[JENKINS] Remove agent build caches (all hosts)"
+      file:
+        path: /var/lib/jenkins-cache
+        state: absent
+
+    # ==========================================
+    # K3s — this removes ALL workloads and data
+    # Agents first, then servers (task order across hosts).
+    # Detection by script, so extra masters (master_count > 1) are handled.
+    # ==========================================
+    - name: "[K3S] Uninstall K3s agent (workers)"
+      command: /usr/local/bin/k3s-agent-uninstall.sh
+      when: k3s_agent_script.stat.exists
+
+    - name: "[K3S] Uninstall K3s server (masters)"
+      command: /usr/local/bin/k3s-uninstall.sh
+      when: k3s_server_script.stat.exists
+
+    - name: "[K3S] Remove leftover K3s / CNI / kubelet directories"
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/rancher
+        - /var/lib/rancher          # includes k3s/storage = all local-path PVC data
+        - /var/lib/kubelet
+        - /var/lib/cni
+        - /etc/cni
+        - /opt/cni
+        - /run/k3s
+        - /run/flannel
+
+    # ==========================================
+    # Tooling + root files left by install playbooks
+    # ==========================================
+    - name: "[CLEANUP] Remove Helm, kubectl, kube/helm config"
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /usr/local/bin/helm
+        - /usr/local/bin/kubectl
+        - /root/.kube
+        - /root/.cache/helm
+        - /root/.config/helm
+        - /root/.local/share/helm
+        - /tmp/get_helm.sh
+        - /tmp/cert-manifests
+
+    - name: "[CLEANUP] Remove KUBECONFIG line from /root/.bashrc"
+      lineinfile:
+        path: /root/.bashrc
+        line: 'export KUBECONFIG=/root/.kube/config'
+        state: absent
+      failed_when: false
+
+    - name: "[CLEANUP] Find access-info / CBS kubeconfig files in /root"
+      find:
+        paths: /root
+        patterns:
+          - "*-access-info.txt"
+          - "kubeconfig-cbs-*"
+      register: root_leftovers
+
+    - name: "[CLEANUP] Remove access-info / CBS kubeconfig files in /root"
+      file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ root_leftovers.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: "[CLEANUP] Reload systemd"
+      systemd:
+        daemon_reload: true
+
+    # ==========================================
+    # Your machine (controller side)
+    # ==========================================
+    - name: "[LOCAL] Remove access-info files for this host"
+      file:
+        path: "{{ item }}"
+        state: absent
+      with_fileglob:
+        - "{{ access_info_dir }}/{{ inventory_hostname }}-*-access-info.txt"
+      delegate_to: localhost
+      become: false
+
+    - name: "[LOCAL] Remove CBS deploy kubeconfigs (<target>/output/jenkins)"
+      file:
+        path: "{{ cbs_output_dir }}"
+        state: absent
+      delegate_to: localhost
+      become: false
+      run_once: true
+
+    # ==========================================
+    # Verify
+    # ==========================================
+    - name: "[VERIFY] Check nothing K3s is left running"
+      shell: |
+        pgrep -a 'k3s|containerd-shim' || true
+        ls /usr/local/bin/k3s 2>/dev/null || true
+      args:
+        executable: /bin/bash
+      register: verify
+      changed_when: false
+
+    - name: Summary
+      debug:
+        msg:
+          - "Host: {{ inventory_hostname }}"
+          - "K3s removed: {{ 'YES' if verify.stdout | trim == '' else 'CHECK -> ' ~ verify.stdout }}"
+          - "Jenkins home kept: {{ (keep_jenkins_home | bool) if inventory_hostname == first_master else 'n/a' }}"
+          - "Untouched: cloudflared, Tailscale, OS prerequisite packages."
+          - "Your local kubeconfig (connect_k3s.sh / deploy.env) is now stale — re-fetch after reinstall."

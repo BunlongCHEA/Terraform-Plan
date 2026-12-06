@@ -333,13 +333,34 @@ install_menu() {
   esac
 }
  
+# Full wipe: no per-app uninstall. Removing K3s deletes every namespace,
+# workload and local-path PVC at once; everything.yml also removes what lives
+# outside K3s (Jenkins apt service, caches, helm/kubectl, access-info files).
+uninstall_everything() {
+  require_inventory || return 1
+  local hosts
+  hosts=$(awk '/^\[os_servers\]/{f=1;next} /^\[/{f=0} f && NF && $1 !~ /^#/ {print $1}' "$INVENTORY" | paste -sd ',' -)
+  print_warning "This WIPES the whole K3s cluster on: ${hosts:-<none>}"
+  print_warning "All apps, microservices, databases and PVC data are deleted. Jenkins controller is removed."
+  print_info    "Not touched: cloudflared, Tailscale, OS packages."
+  read -r -p "Keep Jenkins home /var/lib/jenkins (jobs, credentials)? [y/N]: " keep
+  local keep_flag=false
+  [[ "$keep" =~ ^[Yy]$ ]] && keep_flag=true
+  read -r -p "Type the target name '$TARGET' to confirm: " confirm
+  if [ "$confirm" != "$TARGET" ]; then
+    print_info "Cancelled"
+    return 0
+  fi
+  run_playbook "Uninstall EVERYTHING" "$P_UNINSTALL/everything.yml" -e "keep_jenkins_home=$keep_flag"
+}
+
 uninstall_menu() {
   print_header "Uninstall Menu ($TARGET)"
   echo "  1) Monitoring (Prometheus / Grafana stack) ->"
   echo "  2) Logging (Elasticsearch + Kibana + shipper, deletes ES data)"
   echo "  3) ArgoCD"
   echo "  4) Rancher & K3s (WARNING: removes entire cluster)"
-  echo "  5) Everything (Logging + Grafana stack + Prometheus + ArgoCD + Rancher)"
+  echo "  5) Everything (wipe K3s = ALL apps/microservices/data + Jenkins + local access-info)"
   echo "  6) Jenkins (controller + agent namespace; CBS namespaces untouched)"
   echo "  7) Databases ->"
   echo "  8) CBS namespaces (cbs-uat / cbs-prod) ->"
@@ -352,17 +373,7 @@ uninstall_menu() {
     4) print_warning "This removes the entire K3s cluster."
        read -p "Type 'yes' to confirm: " confirm
        [ "$confirm" = "yes" ] && run_playbook "Uninstall Rancher" "$P_UNINSTALL/rancher.yml" ;;
-    5) print_warning "This will uninstall EVERYTHING!"
-       read -p "Type 'yes' to confirm: " confirm
-       if [ "$confirm" = "yes" ]; then
-         # Logging + both monitoring stacks are ArgoCD Applications -> remove
-         # them BEFORE ArgoCD, while its controller can still run the finalizers.
-         run_playbook "Uninstall Logging"       "$P_UNINSTALL/logging.yml"
-         run_playbook "Uninstall Grafana stack" "$P_UNINSTALL/grafana.yml"
-         run_playbook "Uninstall Prometheus"    "$P_UNINSTALL/prometheus.yml"
-         run_playbook "Uninstall ArgoCD"        "$P_UNINSTALL/argocd.yml"
-         run_playbook "Uninstall Rancher"       "$P_UNINSTALL/rancher.yml"
-       fi ;;
+    5) uninstall_everything ;;
     6) run_playbook "Uninstall Jenkins"    "$P_UNINSTALL/jenkins.yml" ;;
     7) uninstall_databases_menu ;;
     8) uninstall_cbs_menu ;;

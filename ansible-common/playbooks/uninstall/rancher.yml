@@ -4,24 +4,26 @@
   become: true
   gather_facts: false
   tasks:
-    - name: Check if K3s is installed
+    # Detect by uninstall script, not by inventory position: with
+    # master_count > 1 the extra masters are servers too.
+    - name: Check K3s server uninstall script
       stat:
-        path: /usr/local/bin/k3s
-      register: k3s_installed
+        path: /usr/local/bin/k3s-uninstall.sh
+      register: k3s_server_script
 
-    - name: Run K3s uninstall script (for servers)
-      shell: /usr/local/bin/k3s-uninstall.sh
-      when: 
-        - k3s_installed.stat.exists
-        - "'master' in group_names or groups['os_servers'][0] == inventory_hostname"
-      ignore_errors: true
+    - name: Check K3s agent uninstall script
+      stat:
+        path: /usr/local/bin/k3s-agent-uninstall.sh
+      register: k3s_agent_script
 
-    - name: Run K3s agent uninstall script
-      shell: /usr/local/bin/k3s-agent-uninstall.sh
-      when: 
-        - k3s_installed.stat.exists
-        - "'worker' in group_names or groups['os_servers'][0] != inventory_hostname"
-      ignore_errors: true
+    # Agents first, then servers (task order runs across all hosts)
+    - name: Run K3s agent uninstall script (workers)
+      command: /usr/local/bin/k3s-agent-uninstall.sh
+      when: k3s_agent_script.stat.exists
+
+    - name: Run K3s uninstall script (masters)
+      command: /usr/local/bin/k3s-uninstall.sh
+      when: k3s_server_script.stat.exists
 
     - name: Remove K3s directories
       file:
