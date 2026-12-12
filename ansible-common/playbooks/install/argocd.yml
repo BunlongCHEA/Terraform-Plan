@@ -101,24 +101,42 @@
         mode: '0644'
       when: inventory_hostname == first_master or is_single_node
 
-    - name: Apply ArgoCD manifests using kubectl create (first time)
-      shell: |
-        export KUBECONFIG={{ kubeconfig_path }}
-        
-        # Check if ArgoCD is already installed
-        if kubectl get deployment argocd-server -n {{ argocd_namespace }} &>/dev/null; then
-          echo "ArgoCD already installed, using apply"
-          kubectl apply -n {{ argocd_namespace }} -f /tmp/argocd-manifests/install.yaml
-        else
-          echo "Fresh installation, using create"
-          kubectl create -n {{ argocd_namespace }} -f /tmp/argocd-manifests/install.yaml
-        fi
+    - name: Apply ArgoCD manifests (server-side apply)
+      ansible.builtin.shell: |
+        set -o pipefail
+        export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+        kubectl apply -n argocd \
+          --server-side \
+          --force-conflicts \
+          -f /tmp/argocd-manifests/install.yaml
       args:
         executable: /bin/bash
-      environment:
-        KUBECONFIG: "{{ kubeconfig_path }}"
-      register: argocd_install
-      changed_when: "'created' in argocd_install.stdout or 'configured' in argocd_install.stdout"
+      register: argocd_apply
+      changed_when: >-
+        'serverside-applied' in argocd_apply.stdout or
+        'created' in argocd_apply.stdout or
+        'configured' in argocd_apply.stdout
+      when: inventory_hostname == first_master or is_single_node
+
+    - name: Wait for ArgoCD CRDs to be established
+      ansible.builtin.shell: |
+        export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+        kubectl wait --for=condition=Established --timeout=120s \
+          crd/applications.argoproj.io \
+          crd/applicationsets.argoproj.io \
+          crd/appprojects.argoproj.io
+      args:
+        executable: /bin/bash
+      changed_when: false
+      when: inventory_hostname == first_master or is_single_node
+
+    - name: Wait for ArgoCD server to be ready
+      ansible.builtin.shell: |
+        export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+        kubectl rollout status deployment/argocd-server -n argocd --timeout=300s
+      args:
+        executable: /bin/bash
+      changed_when: false
       when: inventory_hostname == first_master or is_single_node
 
     - name: Display installation output
